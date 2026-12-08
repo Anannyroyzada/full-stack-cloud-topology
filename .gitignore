@@ -1,0 +1,51 @@
+# Build outputs
+dist/
+build/
+target/
+bin/
+*.class
+*.jar
+*.war
+*.ear
+
+# Dependencies
+node_modules
+.mvn
+.gradle
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Docker
+docker-compose.override.yml
+
+# Logs
+*.log
+logs/
+build_output.txt
+final_build*.txt
+*_build_output.txt
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# Misc
+*.tmp
+*.temp
+
+# Stale duplicate nested copy (contains only Maven wrapper leftovers)
+/Full-Stack Cloud Topology/

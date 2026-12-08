@@ -1,0 +1,184 @@
+name: Integration Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  integration-tests:
+    name: Full Stack Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: taskdb
+          POSTGRES_USER: taskuser
+          POSTGRES_PASSWORD: taskpass
+        ports: 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U taskuser -d taskdb"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: valkey/valkey:7-alpine
+        ports: 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.x'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+
+      - name: Setup Maven
+        uses: stcarolas/maven-setup@v2
+        with:
+          maven-version: '3.9.6'
+
+      - name: Start API
+        run: |
+          cd api
+          ./mvnw spring-boot:run -Dspring-boot.run.profiles=test &
+          echo "API_PID=$!" >> $GITHUB_ENV
+        env:
+          SPRING_PROFILES_ACTIVE: test
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_NAME: taskdb
+          DB_USER: taskuser
+          DB_PASSWORD: taskpass
+          REDIS_HOST: localhost
+          REDIS_PORT: 6379
+          JWT_SECRET: test-secret-key-for-testing-purposes-only-32-chars
+
+      - name: Start Worker
+        run: |
+          cd worker
+          ./mvnw spring-boot:run -Dspring-boot.run.profiles=test &
+          echo "WORKER_PID=$!" >> $GITHUB_ENV
+        env:
+          SPRING_PROFILES_ACTIVE: test
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_NAME: taskdb
+          DB_USER: taskuser
+          DB_PASSWORD: taskpass
+          REDIS_HOST: localhost
+          REDIS_PORT: 6379
+
+      - name: Wait for API health
+        run: |
+          for i in {1..30}; do
+            if curl -sf http://localhost:8080/actuator/health/liveness > /dev/null; then
+              echo "API is healthy"
+              exit 0
+            fi
+            echo "Waiting for API... ($i/30)"
+            sleep 2
+          done
+          echo "API failed to start"
+          exit 1
+
+      - name: Wait for Worker health
+        run: |
+          for i in {1..30}; do
+            if curl -sf http://localhost:8081/actuator/health/liveness > /dev/null; then
+              echo "Worker is healthy"
+              exit 0
+            fi
+            echo "Waiting for Worker... ($i/30)"
+            sleep 2
+          done
+          echo "Worker failed to start"
+          exit 1
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: ./frontend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: ./frontend
+        env:
+          VITE_API_URL: http://localhost:8080
+
+      - name: Run integration tests
+        run: |
+          # Test API endpoints
+          echo "Testing API endpoints..."
+
+          # Create a board
+          BOARD_RESPONSE=$(curl -s -X POST http://localhost:8080/api/boards \
+            -H "Content-Type: application/json" \
+            -d '{"name":"Test Board","description":"Integration test board","color":"#0ea5e9"}')
+          BOARD_ID=$(echo $BOARD_RESPONSE | jq -r '.id')
+          echo "Created board: $BOARD_ID"
+
+          # Create a task
+          TASK_RESPONSE=$(curl -s -X POST http://localhost:8080/api/tasks \
+            -H "Content-Type: application/json" \
+            -d "{\"title\":\"Test Task\",\"description\":\"Integration test task\",\"boardId\":\"$BOARD_ID\",\"priority\":\"HIGH\"}")
+          TASK_ID=$(echo $TASK_RESPONSE | jq -r '.id')
+          echo "Created task: $TASK_ID"
+
+          # Update task status
+          curl -s -X PATCH http://localhost:8080/api/tasks/$TASK_ID \
+            -H "Content-Type: application/json" \
+            -d '{"status":"IN_PROGRESS"}' > /dev/null
+
+          # Get task and verify
+          TASK_GET=$(curl -s http://localhost:8080/api/tasks/$TASK_ID)
+          STATUS=$(echo $TASK_GET | jq -r '.status')
+
+          if [ "$STATUS" = "IN_PROGRESS" ]; then
+            echo "✓ Task status updated correctly"
+          else
+            echo "✗ Task status update failed"
+            exit 1
+          fi
+
+          # Get stats
+          STATS=$(curl -s "http://localhost:8080/api/tasks/stats?boardId=$BOARD_ID")
+          TOTAL=$(echo $STATS | jq -r '.total')
+
+          if [ "$TOTAL" = "1" ]; then
+            echo "✓ Stats calculated correctly"
+          else
+            echo "✗ Stats calculation failed"
+            exit 1
+          fi
+
+          # Cleanup
+          curl -s -X DELETE http://localhost:8080/api/tasks/$TASK_ID > /dev/null
+          curl -s -X DELETE http://localhost:8080/api/boards/$BOARD_ID > /dev/null
+
+          echo "✓ All integration tests passed"
+
+      - name: Stop services
+        if: always()
+        run: |
+          if [ -n "$API_PID" ]; then kill $API_PID; fi
+          if [ -n "$WORKER_PID" ]; then kill $WORKER_PID; fi

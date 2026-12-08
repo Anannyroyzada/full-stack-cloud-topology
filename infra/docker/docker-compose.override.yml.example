@@ -1,0 +1,45 @@
+# Copy this file to docker-compose.override.yml and customize for local development
+# This file is ignored by git (see .gitignore)
+
+version: '3.8'
+
+services:
+  # Override API for hot reload development
+  api:
+    build:
+      context: ../..
+      dockerfile: api/Dockerfile
+    volumes:
+      - ../../api:/app
+      - /app/target
+    command: ./mvnw spring-boot:run -Dspring-boot.run.jvmArguments="-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"
+    ports:
+      - "8080:8080"
+      - "5005:5005"  # Debug port
+    environment:
+      SPRING_PROFILES_ACTIVE: docker,dev
+
+  # Override Worker for hot reload development
+  worker:
+    build:
+      context: ../..
+      dockerfile: worker/Dockerfile
+    volumes:
+      - ../../worker:/app
+      - /app/target
+    command: ./mvnw spring-boot:run -Dspring-boot.run.jvmArguments="-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5006"
+    ports:
+      - "5006:5006"  # Debug port
+    environment:
+      SPRING_PROFILES_ACTIVE: docker,dev
+
+  # PostgreSQL with init script for dev
+  postgres:
+    volumes:
+      - ../../infra/docker/init-db:/docker-entrypoint-initdb.d:ro
+
+  # Disable Grafana/Prometheus for minimal dev setup (uncomment to enable)
+  # prometheus:
+  #   profiles: ["monitoring"]
+  # grafana:
+  #   profiles: ["monitoring"]
